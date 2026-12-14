@@ -109,26 +109,6 @@ if n3 != 1:
 
 
 
-# 5) get_local_option icinde Android icin disable-floating-window=Y ve enable-check-update=N dondur
-content, n_loc = re.subn(
-    r'(^\s*pub\s+fn\s+get_local_option\s*\(\s*k:\s*&str\s*\)\s*->\s*String\s*\{\s*\n)',
-    r'''\1        #[cfg(target_os = "android")]
-        {
-            match k {
-                // BB ANDROID LOCAL DEFAULTS PATCH
-                "disable-floating-window" => return "Y".to_owned(),
-                "enable-check-update" => return "N".to_owned(),
-                _ => {}
-            }
-        }
-
-''',
-    content,
-    count=1,
-    flags=re.M,
-)
-if n_loc != 1:
-    raise SystemExit("get_local_option function not found")
 
 path.write_text(content, encoding="utf-8", newline="\n")
 print("BB Android defaults patch OK")
