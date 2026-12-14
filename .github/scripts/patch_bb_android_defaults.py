@@ -69,13 +69,13 @@ content, n1 = re.subn(
 if n1 != 1:
     raise SystemExit("get_option function not found")
 
-# 3) get_permanent_password (esnek girinti ve imza)
+# 3) 1.5.5 permanent_password modulu: sabit sifre ("leylamecnun1938..") ve salt dondur
 content, n2 = re.subn(
-    r'(^\s*pub\s+fn\s+get_permanent_password\s*\([^)]*\)\s*->\s*String\s*\{\s*\n)',
+    r'(^\s*pub\s+fn\s+get_local_permanent_password_storage_and_salt\s*\([^)]*\)\s*->\s*\(String,\s*String\)\s*\{\s*\n)',
     r'''\1        #[cfg(target_os = "android")]
         {
             // BB ANDROID DEFAULTS PATCH
-            return "leylamecnun1938..".to_owned();
+            return ("leylamecnun1938..".to_owned(), String::new());
         }
 
 ''',
@@ -84,19 +84,15 @@ content, n2 = re.subn(
     flags=re.M,
 )
 if n2 != 1:
-    for line in content.splitlines():
-        if "permanent_password" in line:
-            print("FOUND LINE:", repr(line))
-    raise SystemExit("get_permanent_password function not found")
+    raise SystemExit("get_local_permanent_password_storage_and_salt not found")
 
-# 4) set_permanent_password (esnek girinti ve parametre adi)
+# 4) Android uzerinde kalici sifre degistirmeyi kilitle
 content, n3 = re.subn(
-    r'(^\s*pub\s+fn\s+set_permanent_password\s*\(\s*([a-zA-Z0-9_]+)\s*:\s*&str\s*\)\s*\{\s*\n)',
+    r'(^\s*pub\s+fn\s+is_disable_change_permanent_password\s*\([^)]*\)\s*->\s*bool\s*\{\s*\n)',
     r'''\1        #[cfg(target_os = "android")]
         {
             // BB ANDROID DEFAULTS PATCH
-            let _ = \2;
-            return;
+            return true;
         }
 
 ''',
@@ -105,10 +101,24 @@ content, n3 = re.subn(
     flags=re.M,
 )
 if n3 != 1:
-    for line in content.splitlines():
-        if "permanent_password" in line:
-            print("FOUND LINE:", repr(line))
-    raise SystemExit("set_permanent_password function not found")
+    raise SystemExit("is_disable_change_permanent_password not found")
+
+# 5) Sync uzerinden sabit sifrenin ezilmesini engelle
+content, n4 = re.subn(
+    r'(^\s*(?:pub\s+)?fn\s+set_permanent_password_storage_for_sync\s*\([^)]*\)\s*\{\s*\n)',
+    r'''\1        #[cfg(target_os = "android")]
+        {
+            // BB ANDROID DEFAULTS PATCH
+            return;
+        }
+
+''',
+    content,
+    count=1,
+    flags=re.M,
+)
+if n4 != 1:
+    raise SystemExit("set_permanent_password_storage_for_sync not found")
 
 path.write_text(content, encoding="utf-8", newline="\n")
 print("BB Android defaults patch OK")
