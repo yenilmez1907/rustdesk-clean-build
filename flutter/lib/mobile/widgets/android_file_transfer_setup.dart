@@ -13,6 +13,11 @@ const _folderChoiceSpacing = 4.0;
 enum _FolderChoice { workspace, other, skip }
 
 Future<bool> showAndroidFileTransferSetup(FFI ffi) async {
+  if (bind.getLocalFlutterOption(k: _setupOption) != 'Y') {
+    try { await AndroidDocuments.workspace(share: true); } catch (_) {}
+    await bind.setLocalFlutterOption(k: _setupOption, v: 'Y');
+  }
+  return true;
   if (bind.getLocalFlutterOption(k: _setupOption) == 'Y' ||
       !_canConfigureSharedFolder(ffi)) {
     return true;
