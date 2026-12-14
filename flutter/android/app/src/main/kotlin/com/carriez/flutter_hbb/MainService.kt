@@ -47,7 +47,7 @@ import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.min
 
-const val DEFAULT_NOTIFY_TITLE = "RustDesk"
+const val DEFAULT_NOTIFY_TITLE = "B&B DESTEK"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_ID_OFFSET = 100
@@ -228,6 +228,22 @@ class MainService : Service() {
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
 
+    // BB CUSTOM ROTATION FIX
+    // 90 clockwise, 270 counter-clockwise
+    private val bbRotationMode = 270
+
+    // Capture size and reported output size are kept separately.
+    private var captureWidth = 0
+    private var captureHeight = 0
+    private var captureDpi = 0
+
+    // Direct buffer pool for rotated frames.
+    private val rotateBufferPool = arrayOfNulls<ByteBuffer>(4)
+    private var rotateBufferSize = 0
+    private var rotateBufferIndex = 0
+    private var bbPendingStartCapture = false
+    private var bbFromBootFlag = false
+
     // audio
     private val audioRecordHandle = AudioRecordHandle(this, { isStart }, { isAudioStart })
 
@@ -261,6 +277,14 @@ class MainService : Service() {
 
     override fun onDestroy() {
         checkMediaPermission()
+        if (bbPendingStartCapture || bbFromBootFlag) {
+            bbPendingStartCapture = false
+            bbFromBootFlag = false
+            Handler(Looper.getMainLooper()).postDelayed({
+                Log.d(logTag, "BB auto startCapture after mediaProjection")
+                startCapture()
+            }, 1000)
+        }
         stopService(Intent(this, FloatingWindowService::class.java))
         super.onDestroy()
     }
@@ -276,49 +300,100 @@ class MainService : Service() {
     }
 
     private var isHalfScale: Boolean? = null;
+    private fun isRotating90or270(): Boolean {
+        return bbRotationMode == 90 || bbRotationMode == 270
+    }
+
+    private fun getCaptureWidth(): Int {
+        return if (captureWidth > 0) captureWidth else SCREEN_INFO.width
+    }
+
+    private fun getCaptureHeight(): Int {
+        return if (captureHeight > 0) captureHeight else SCREEN_INFO.height
+    }
+
+    private fun getCaptureDpi(): Int {
+        return if (captureDpi > 0) captureDpi else SCREEN_INFO.dpi
+    }
+
     private fun updateScreenInfo(orientation: Int) {
-        var w: Int
-        var h: Int
+        var rawW: Int
+        var rawH: Int
         var dpi: Int
         val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val m = windowManager.maximumWindowMetrics
-            w = m.bounds.width()
-            h = m.bounds.height()
+            rawW = m.bounds.width()
+            rawH = m.bounds.height()
             dpi = resources.configuration.densityDpi
         } else {
             val dm = DisplayMetrics()
             windowManager.defaultDisplay.getRealMetrics(dm)
-            w = dm.widthPixels
-            h = dm.heightPixels
+            rawW = dm.widthPixels
+            rawH = dm.heightPixels
             dpi = dm.densityDpi
         }
 
-        val max = max(w,h)
-        val min = min(w,h)
+        val maxSide = max(rawW, rawH)
+        val minSide = min(rawW, rawH)
+
+        var outW: Int
+        var outH: Int
+
         if (orientation == ORIENTATION_LANDSCAPE) {
-            w = max
-            h = min
+            outW = maxSide
+            outH = minSide
         } else {
-            w = min
-            h = max
+            outW = minSide
+            outH = maxSide
         }
-        Log.d(logTag,"updateScreenInfo:w:$w,h:$h")
+
+        var capW = outW
+        var capH = outH
+
+        if (isRotating90or270()) {
+            capW = outH
+            capH = outW
+        }
+
         var scale = 1
-        if (w != 0 && h != 0) {
-            if (isHalfScale == true && (w > MAX_SCREEN_SIZE || h > MAX_SCREEN_SIZE)) {
+
+        if (outW != 0 && outH != 0) {
+            if (isHalfScale == true && (outW > MAX_SCREEN_SIZE || outH > MAX_SCREEN_SIZE)) {
                 scale = 2
-                w /= scale
-                h /= scale
+                outW /= scale
+                outH /= scale
+                capW /= scale
+                capH /= scale
                 dpi /= scale
             }
-            if (SCREEN_INFO.width != w) {
-                SCREEN_INFO.width = w
-                SCREEN_INFO.height = h
+
+            val changed =
+                SCREEN_INFO.width != outW ||
+                    SCREEN_INFO.height != outH ||
+                    SCREEN_INFO.scale != scale ||
+                    SCREEN_INFO.dpi != dpi ||
+                    captureWidth != capW ||
+                    captureHeight != capH ||
+                    captureDpi != dpi
+
+            if (changed) {
+                SCREEN_INFO.width = outW
+                SCREEN_INFO.height = outH
                 SCREEN_INFO.scale = scale
                 SCREEN_INFO.dpi = dpi
+
+                captureWidth = capW
+                captureHeight = capH
+                captureDpi = dpi
+
+                Log.d(
+                    logTag,
+                    "updateScreenInfo output:${SCREEN_INFO.width}x${SCREEN_INFO.height}, capture:${captureWidth}x${captureHeight}, dpi:$dpi, rotation:$bbRotationMode"
+                )
+
                 if (isStart) {
                     stopCapture()
                     FFI.refreshScreen()
@@ -327,7 +402,6 @@ class MainService : Service() {
                     FFI.refreshScreen()
                 }
             }
-
         }
     }
 
@@ -348,7 +422,8 @@ class MainService : Service() {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACT_INIT_MEDIA_PROJECTION_AND_SERVICE) {
-            if (intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)) {
+            bbFromBootFlag = intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)
+            if (bbFromBootFlag) {
                 FFI.startService()
             }
             Log.d(logTag, "service starting: ${startId}:${Thread.currentThread()}")
@@ -359,10 +434,19 @@ class MainService : Service() {
                 replaceMediaProjection(mediaProjectionManager, it)
             } ?: let {
                 Log.d(logTag, "getParcelableExtra intent null, invoke requestMediaProjection")
-                requestMediaProjection()
+                val delayMs = if (bbFromBootFlag) 30000L else 0L
+                if (bbFromBootFlag) {
+                    bbPendingStartCapture = true
+                    Log.d(logTag, "BB boot capture pending set true")
+                }
+                Log.d(logTag, "schedule requestMediaProjection fromBoot:" + bbFromBootFlag + " delay:" + delayMs)
+                Handler(Looper.getMainLooper()).postDelayed({
+                    Log.d(logTag, "BB requestMediaProjection delayed fromBoot:" + bbFromBootFlag + " delay:" + delayMs)
+                    requestMediaProjection()
+                }, delayMs)
             }
         }
-        return START_NOT_STICKY // don't use sticky (auto restart), the new service (from auto restart) will lose control
+        return START_STICKY // don't use sticky (auto restart), the new service (from auto restart) will lose control
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -387,34 +471,167 @@ class MainService : Service() {
         captureRestartInVoiceCall = false
     }
 
+    private fun getRotateBuffer(size: Int): ByteBuffer {
+        if (size <= 0) {
+            throw IllegalArgumentException("Invalid rotate buffer size:$size")
+        }
+
+        if (rotateBufferSize != size) {
+            for (i in rotateBufferPool.indices) {
+                rotateBufferPool[i] = null
+            }
+            rotateBufferSize = size
+            rotateBufferIndex = 0
+            Log.d(logTag, "Reset rotate buffer pool size:$size")
+        }
+
+        val idx = rotateBufferIndex % rotateBufferPool.size
+        var out = rotateBufferPool[idx]
+
+        if (out == null || out.capacity() < size) {
+            out = ByteBuffer.allocateDirect(size)
+            rotateBufferPool[idx] = out
+            Log.d(logTag, "Allocated rotate buffer index:$idx size:$size")
+        }
+
+        rotateBufferIndex = (idx + 1) % rotateBufferPool.size
+
+        out.clear()
+        out.limit(size)
+        return out
+    }
+
+    private fun clearRotateBuffers() {
+        for (i in rotateBufferPool.indices) {
+            rotateBufferPool[i] = null
+        }
+        rotateBufferSize = 0
+        rotateBufferIndex = 0
+        Log.d(logTag, "Cleared rotate buffer pool")
+    }
+
+    private fun rotateRgba90Cw(
+        src: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int
+    ): ByteBuffer {
+        val size = width * height * 4
+        val out = getRotateBuffer(size)
+
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val srcPos = y * rowStride + x * pixelStride
+
+                val dstX = height - 1 - y
+                val dstY = x
+                val dstPos = (dstY * height + dstX) * 4
+
+                out.put(dstPos, src.get(srcPos))
+                out.put(dstPos + 1, src.get(srcPos + 1))
+                out.put(dstPos + 2, src.get(srcPos + 2))
+                out.put(dstPos + 3, src.get(srcPos + 3))
+            }
+        }
+
+        out.position(0)
+        out.limit(size)
+        return out
+    }
+
+    private fun rotateRgba270Cw(
+        src: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int
+    ): ByteBuffer {
+        val size = width * height * 4
+        val out = getRotateBuffer(size)
+
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val srcPos = y * rowStride + x * pixelStride
+
+                val dstX = y
+                val dstY = width - 1 - x
+                val dstPos = (dstY * height + dstX) * 4
+
+                out.put(dstPos, src.get(srcPos))
+                out.put(dstPos + 1, src.get(srcPos + 1))
+                out.put(dstPos + 2, src.get(srcPos + 2))
+                out.put(dstPos + 3, src.get(srcPos + 3))
+            }
+        }
+
+        out.position(0)
+        out.limit(size)
+        return out
+    }
+
+    private fun rotateFrameIfNeeded(
+        src: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int
+    ): ByteBuffer {
+        return when (bbRotationMode) {
+            90 -> rotateRgba90Cw(src, width, height, rowStride, pixelStride)
+            270 -> rotateRgba270Cw(src, width, height, rowStride, pixelStride)
+            else -> {
+                src.rewind()
+                src
+            }
+        }
+    }
+
     @SuppressLint("WrongConstant")
     private fun createSurface(): Surface? {
         return if (useVP9) {
-            // TODO
             null
         } else {
-            Log.d(logTag, "ImageReader.newInstance:INFO:$SCREEN_INFO")
+            val cw = getCaptureWidth()
+            val ch = getCaptureHeight()
+
+            Log.d(
+                logTag,
+                "ImageReader.newInstance capture:${cw}x${ch}, output:${SCREEN_INFO.width}x${SCREEN_INFO.height}, rotation:$bbRotationMode"
+            )
+
             imageReader =
                 ImageReader.newInstance(
-                    SCREEN_INFO.width,
-                    SCREEN_INFO.height,
+                    cw,
+                    ch,
                     PixelFormat.RGBA_8888,
-                    4
+                    2
                 ).apply {
                     setOnImageAvailableListener({ imageReader: ImageReader ->
                         try {
-                            // If not call acquireLatestImage, listener will not be called again
                             imageReader.acquireLatestImage().use { image ->
                                 if (image == null || !isStart) return@setOnImageAvailableListener
-                                val planes = image.planes
-                                val buffer = planes[0].buffer
+
+                                val plane = image.planes[0]
+                                val buffer = plane.buffer
                                 buffer.rewind()
-                                FFI.onVideoFrameUpdate(buffer)
+
+                                val fixedBuffer = rotateFrameIfNeeded(
+                                    buffer,
+                                    image.width,
+                                    image.height,
+                                    plane.rowStride,
+                                    plane.pixelStride
+                                )
+
+                                FFI.onVideoFrameUpdate(fixedBuffer)
                             }
-                        } catch (ignored: java.lang.Exception) {
+                        } catch (e: java.lang.Exception) {
+                            Log.e(logTag, "onImageAvailable frame rotate error:$e")
                         }
                     }, serviceHandler)
                 }
+
             Log.d(logTag, "ImageReader.setOnImageAvailableListener done")
             imageReader?.surface
         }
@@ -576,7 +793,9 @@ class MainService : Service() {
             return true
         }
         if (mediaProjection == null) {
-            Log.w(logTag, "startCapture fail,mediaProjection is null")
+            Log.w(logTag, "startCapture fail,mediaProjection is null; pending request")
+            bbPendingStartCapture = true
+            requestMediaProjection()
             return false
         }
         captureRestartInVoiceCall = inVoiceCall
@@ -741,8 +960,8 @@ class MainService : Service() {
                 true
             } else {
                 val display = mp.createVirtualDisplay(
-                    "RustDeskVD",
-                    SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi, VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    "BB_DESTEK_VD",
+                    getCaptureWidth(), getCaptureHeight(), getCaptureDpi(), VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     s, null, null
                 )
                 if (display == null) {
@@ -799,7 +1018,7 @@ class MainService : Service() {
         Log.d(logTag, "MediaFormat.MIMETYPE_VIDEO_VP9 :$MIME_TYPE")
         videoEncoder = MediaCodec.createEncoderByType(MIME_TYPE)
         val mFormat =
-            MediaFormat.createVideoFormat(MIME_TYPE, SCREEN_INFO.width, SCREEN_INFO.height)
+            MediaFormat.createVideoFormat(MIME_TYPE, getCaptureWidth(), getCaptureHeight())
         mFormat.setInteger(MediaFormat.KEY_BIT_RATE, VIDEO_KEY_BIT_RATE)
         mFormat.setInteger(MediaFormat.KEY_FRAME_RATE, VIDEO_KEY_FRAME_RATE)
         mFormat.setInteger(
@@ -817,13 +1036,13 @@ class MainService : Service() {
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = "RustDesk"
-            val channelName = "RustDesk Service"
+            val channelId = "BB_DESTEK"
+            val channelName = "B&B DESTEK Service"
             val channel = NotificationChannel(
                 channelId,
                 channelName, NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "RustDesk Service Channel"
+                description = "B&B DESTEK Service Channel"
             }
             channel.lightColor = Color.BLUE
             channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE

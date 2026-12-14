@@ -515,6 +515,9 @@ class ServerModel with ChangeNotifier {
         final client = Client.fromJson(clientJson);
         _clients.add(client);
         _addTab(client);
+      if (client.authorized) {
+        startAndroidCaptureIfNeeded(client, "authorized_connection");
+      }
       } catch (e) {
         debugPrint("Failed to decode clientJson '$clientJson', error $e");
       }
@@ -684,12 +687,19 @@ class ServerModel with ChangeNotifier {
     });
   }
 
+  void startAndroidCaptureIfNeeded(Client client, String reason) {
+    if (!isAndroid) return;
+    if (client.isFileTransfer || client.isTerminal) return;
+    debugPrint("BB start_capture reason:$reason conn:${client.id} authorized:${client.authorized}");
+    Future.delayed(const Duration(milliseconds: 300), () {
+      parent.target?.invokeMethod("start_capture");
+    });
+  }
+
   void sendLoginResponse(Client client, bool res) async {
     if (res) {
       bind.cmLoginRes(connId: client.id, res: res);
-      if (!client.isFileTransfer && !client.isTerminal) {
-        parent.target?.invokeMethod("start_capture");
-      }
+      startAndroidCaptureIfNeeded(client, "manual_accept");
       parent.target?.invokeMethod("cancel_notification", client.id);
       client.authorized = true;
       notifyListeners();
