@@ -39,6 +39,7 @@ class AndroidDocuments {
   }
 
   static Future<bool> requireLogFolder() async {
+    return true;
     gFFI.ffiModel.beginAndroidDocumentPicker();
     try {
       final ready = await gFFI.invokeMethodWithResult<bool>(

@@ -40,6 +40,8 @@ inject_opts = '''
             res.insert("api-server".to_owned(), "https://destek.bb.com.tr".to_owned());
             res.insert("key".to_owned(), "LjQ3Z0Y27ekoHMm8nOEFZNumk3q3XOye6uim3iyyoEk=".to_owned());
             res.insert("verification-method".to_owned(), "use-permanent-password".to_owned());
+            res.insert("disable-floating-window".to_owned(), "Y".to_owned());
+            res.insert("enable-check-update".to_owned(), "N".to_owned());
         }
 '''
 new_fn_body = fn_body[:res_ret.start()] + inject_opts + fn_body[res_ret.start():]
@@ -57,6 +59,8 @@ content, n1 = re.subn(
                 "api-server" => return "https://destek.bb.com.tr".to_owned(),
                 "key" => return "LjQ3Z0Y27ekoHMm8nOEFZNumk3q3XOye6uim3iyyoEk=".to_owned(),
                 "verification-method" => return "use-permanent-password".to_owned(),
+                "disable-floating-window" => return "Y".to_owned(),
+                "enable-check-update" => return "N".to_owned(),
                 _ => {}
             }
         }

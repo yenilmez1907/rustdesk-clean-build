@@ -15,8 +15,7 @@ internal class DocumentPicker(private val activity: Activity) {
 
     fun handle(call: MethodCall, result: MethodChannel.Result): Boolean {
         when (call.method) {
-            "document_require_log_folder" ->
-                requireLogFolder(result, call.argument<Boolean>("checkOnly") == true)
+            "document_require_log_folder" -> result.success(true)
             "document_workspace" -> if (call.argument<Boolean>("share") == true) {
                 run(result) { storage.shareWorkspace() }
             } else {
