@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 import re
 
 path = Path("libs/hbb_common/src/config.rs")
@@ -103,22 +103,6 @@ content, n3 = re.subn(
 if n3 != 1:
     raise SystemExit("is_disable_change_permanent_password not found")
 
-# 5) Sync uzerinden sabit sifrenin ezilmesini engelle
-content, n4 = re.subn(
-    r'(^\s*(?:pub\s+)?fn\s+set_permanent_password_storage_for_sync\s*\([^)]*\)\s*\{\s*\n)',
-    r'''\1        #[cfg(target_os = "android")]
-        {
-            // BB ANDROID DEFAULTS PATCH
-            return;
-        }
-
-''',
-    content,
-    count=1,
-    flags=re.M,
-)
-if n4 != 1:
-    raise SystemExit("set_permanent_password_storage_for_sync not found")
 
 path.write_text(content, encoding="utf-8", newline="\n")
 print("BB Android defaults patch OK")
