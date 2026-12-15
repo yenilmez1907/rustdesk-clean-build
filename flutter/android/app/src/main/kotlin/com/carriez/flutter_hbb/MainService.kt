@@ -277,14 +277,6 @@ class MainService : Service() {
 
     override fun onDestroy() {
         checkMediaPermission()
-        if (bbPendingStartCapture || bbFromBootFlag) {
-            bbPendingStartCapture = false
-            bbFromBootFlag = false
-            Handler(Looper.getMainLooper()).postDelayed({
-                Log.d(logTag, "BB auto startCapture after mediaProjection")
-                startCapture()
-            }, 1000)
-        }
         stopService(Intent(this, FloatingWindowService::class.java))
         super.onDestroy()
     }
@@ -713,9 +705,14 @@ class MainService : Service() {
         mediaProjectionCallback = callback
         _isReady = true
         checkMediaPermission()
-        if (restartCapture) {
+        if (restartCapture || bbPendingStartCapture || bbFromBootFlag) {
             captureRestartPending = false
-            startCapture(restartInVoiceCall)
+            bbPendingStartCapture = false
+            bbFromBootFlag = false
+            Handler(Looper.getMainLooper()).postDelayed({
+                Log.d(logTag, "BB auto startCapture after mediaProjection")
+                startCapture(restartInVoiceCall)
+            }, 500)
         }
     }
 
